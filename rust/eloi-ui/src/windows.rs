@@ -42,7 +42,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
-use crate::{OperationsModel, Surface, SurfaceKind};
+use crate::{
+    OperationsModel, Surface, SurfaceKind,
+    brainrot::{Gag, Popup},
+    chess::Voice,
+};
+use windows::Win32::{
+    Media::Speech::{ISpVoice, SPF_ASYNC, SPF_IS_XML, SPF_PURGEBEFORESPEAK, SpVoice},
+    System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx},
+};
+use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 
 struct WindowState {
     kind: SurfaceKind,
@@ -55,6 +64,8 @@ struct WindowState {
     tick: u8,
     four: Option<crate::four_player::FourTable>,
     started: std::time::Instant,
+    voice: Option<ISpVoice>,
+    spoken: Vec<(bool, &'static str)>,
 }
 
 impl WindowState {
@@ -84,6 +95,55 @@ impl WindowState {
         self.hover_amount = 0.0;
         true
     }
+}
+
+/// Windows' own text-to-speech; `None` leaves the dialogue as on-screen text only.
+fn open_voice() -> Option<ISpVoice> {
+    // SAFETY: COM is initialised on this thread, which also owns and uses the voice.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok()
+    }
+}
+
+/// Play a gag's sound without blocking; `None` stops the current one.
+fn play_sound(gag: Option<Gag>) {
+    let data = gag.map_or(null(), |gag| gag.sound().as_ptr());
+    // SAFETY: the WAV is complete and static, so it outlives asynchronous playback.
+    unsafe {
+        PlaySoundW(
+            data.cast(),
+            null_mut(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        )
+    };
+}
+
+/// Speak without blocking, cutting off the previous lines; no lines is silence.
+/// Lines are our own literals and must stay free of XML's `<` and `&`.
+fn speak(voice: &ISpVoice, lines: &[(bool, &str)], brainrot: bool) {
+    let flags = SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_XML.0;
+    // `optional` falls back to the default voice when only one is installed.
+    let script: String = lines
+        .iter()
+        .map(|(yours, line)| {
+            let gender = if *yours { "Female" } else { "Male" };
+            let line = if brainrot && !yours {
+                format!("<pitch absmiddle=\"10\"><rate absspeed=\"4\">{line}</rate></pitch>")
+            } else {
+                (*line).to_string()
+            };
+            format!("<voice optional=\"Gender={gender}\">{line}</voice>")
+        })
+        .collect();
+    // SAFETY: SAPI copies the NUL-terminated text before an async Speak returns.
+    let _ = unsafe {
+        voice.Speak(
+            windows::core::PCWSTR(wide(&script).as_ptr()),
+            flags as u32,
+            None,
+        )
+    };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -152,6 +212,8 @@ pub(super) fn run(
             tick: 0,
             four: (kind == SurfaceKind::FourPlayer).then(crate::four_player::FourTable::new),
             started: std::time::Instant::now(),
+            voice: (kind != SurfaceKind::Operations).then(open_voice).flatten(),
+            spoken: Vec::new(),
         }));
         let window = CreateWindowExW(
             0,
@@ -313,6 +375,26 @@ unsafe extern "system" fn window_proc(
                     unsafe { InvalidateRect(window, null(), 0) };
                 }
                 chess_busy = table.busy();
+                let visible = unsafe { (*state).kind == SurfaceKind::Chess };
+                let lines = if visible && table.voice != Voice::Off {
+                    table.conversation()
+                } else {
+                    Vec::new()
+                };
+                if lines != unsafe { &*state }.spoken {
+                    if let Some(voice) = unsafe { &(*state).voice } {
+                        speak(voice, &lines, table.voice == Voice::Brainrot);
+                    }
+                    let gag =
+                        (!lines.is_empty() && table.voice == Voice::Brainrot).then(|| table.gag());
+                    play_sound(gag);
+                    table.popup = gag.map(|gag| Popup {
+                        gag,
+                        started: std::time::Instant::now(),
+                    });
+                    unsafe { InvalidateRect(window, null(), 0) };
+                    unsafe { (*state).spoken = lines };
+                }
             }
             if unsafe { (*state).kind == SurfaceKind::FourPlayer }
                 && !chess_busy
@@ -1231,6 +1313,8 @@ mod navigation_tests {
             tick: 0,
             four: (kind == SurfaceKind::FourPlayer).then(crate::four_player::FourTable::new),
             started: std::time::Instant::now(),
+            voice: None,
+            spoken: Vec::new(),
         }
     }
     #[test]
@@ -1261,6 +1345,27 @@ mod navigation_tests {
             assert!(view.switch_chess_surface());
             assert_eq!(view.chess.as_ref().unwrap().game.position(), &chess_state);
         }
+    }
+    #[test]
+    #[ignore = "speaks aloud; requires a Windows voice and audio device"]
+    fn eloi_speaks_aloud_and_can_be_cut_off() {
+        let voice = open_voice().expect("installed Windows voice");
+        let mut table = crate::chess::ChessTable::new(None);
+        table.voice = Voice::Brainrot;
+        speak(&voice, &table.conversation(), true);
+        unsafe { voice.WaitUntilDone(15_000) }.unwrap();
+        table.voice = Voice::On;
+        let greeting = table.conversation();
+        let started = std::time::Instant::now();
+        speak(&voice, &greeting, false);
+        assert!(started.elapsed().as_millis() < 1000, "must not block play");
+        unsafe { voice.WaitUntilDone(15_000) }.unwrap();
+        assert!(started.elapsed().as_millis() > 1000, "nothing was spoken");
+        speak(&voice, &greeting, false);
+        let muted = std::time::Instant::now();
+        speak(&voice, &[], false);
+        unsafe { voice.WaitUntilDone(15_000) }.unwrap();
+        assert!(muted.elapsed().as_millis() < 1000);
     }
     #[test]
     fn standard_first_launch_can_open_teams_but_operations_cannot_switch() {

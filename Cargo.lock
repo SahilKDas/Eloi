@@ -132,6 +132,7 @@ dependencies = [
  "eloi-engine",
  "eloi-protocol",
  "tiny-skia",
+ "windows",
  "windows-sys",
 ]
 

@@ -39,6 +39,12 @@ The Operations Center restores the retained six-button, card-and-timeline
 composition; Teams remains a separate surface and does not replace the
 two-player board or Lichess search routing.
 
+On the development branch, Eloi also talks during two-player games. Lines are
+shown above the board and spoken with the installed Windows voices. The voice
+button cycles **VOICE ON**, **BRAINROT** (silly characters, synthesised sounds,
+googly-eyed pieces and a meaningless aura score) and **VOICE OFF**. None of it
+affects search, clocks, legality or the published v4.0.1 packages.
+
 Local launchers: **Open-Eloi-Teams.cmd** opens Teams play;
 **Open-Eloi-OperationsCenter.cmd** opens the Rust Lichess bridge with verified
 Caissa 2.0. The latter refuses to overlap an existing bridge. Finish an active
