@@ -5,7 +5,7 @@
     clippy::cast_sign_loss
 )]
 use crate::{
-    chess::{ChessTable, PROMOTIONS, VARIANTS, side, variant_name},
+    chess::{ChessTable, PROMOTIONS, VARIANTS, Voice, side, variant_name},
     operations_view::{Bounds, round},
 };
 use eloi_core::{PieceKind, Player, Square8, position::Piece};
@@ -73,6 +73,13 @@ pub(crate) fn square_at(board: Bounds, x: i32, y: i32, flipped: bool) -> Option<
     } else {
         f + (7 - r) * 8
     })
+}
+/// Character on screen, unless a dialog needs the same space.
+fn popup(table: &ChessTable) -> Option<&crate::brainrot::Popup> {
+    table
+        .popup
+        .as_ref()
+        .filter(|_| table.setup.is_none() && !table.analysis_open && table.promotion.is_empty())
 }
 fn modal(l: &Layout, height: u32) -> Bounds {
     Bounds {
@@ -276,15 +283,29 @@ pub(crate) fn buttons(width: u32, height: u32, table: &ChessTable) -> Vec<Button
             5,
             x,
             593.0,
-            w,
+            w / 2.0 - 4.0,
             39.0,
             if table.analysis_open {
-                "CLOSE ENGINE LAB"
+                "CLOSE LAB"
             } else {
                 "ENGINE LAB"
             }
             .into(),
             table.analysis_open,
+        );
+        add(
+            9,
+            x + w / 2.0 + 4.0,
+            593.0,
+            w / 2.0 - 4.0,
+            39.0,
+            match table.voice {
+                Voice::On => "VOICE ON",
+                Voice::Brainrot => "BRAINROT",
+                Voice::Off => "VOICE OFF",
+            }
+            .into(),
+            false,
         );
         if table.settings.variant == eloi_core::Variant::Crazyhouse {
             for (i, kind) in [
@@ -378,6 +399,12 @@ pub(crate) fn labels(width: u32, height: u32, table: &ChessTable) -> Vec<Label> 
         || "Evaluation not reported".into(),
         |cp| format!("WHITE EVAL {:+.2}", cp as f32 / 100.0),
     );
+    let eval = if table.voice == Voice::Brainrot {
+        let [you, eloi] = table.aura();
+        format!("{eval}   ·   AURA  You {you:+}  Eloi {eloi:+}")
+    } else {
+        eval
+    };
     label(
         &mut labels,
         eval,
@@ -399,6 +426,18 @@ pub(crate) fn labels(width: u32, height: u32, table: &ChessTable) -> Vec<Label> 
         muted,
         true,
     );
+    for (i, (yours, line)) in table.conversation().into_iter().enumerate() {
+        label(
+            &mut labels,
+            format!("{}: “{line}”", if yours { "You" } else { "Eloi" }),
+            48.0,
+            62.0 + i as f32 * 21.0,
+            width as f32 - 96.0,
+            15,
+            if yours { mint } else { accent },
+            true,
+        );
+    }
     let x = l.panel.x + 20.0;
     let w = l.panel.w - 40.0;
     label(
@@ -583,6 +622,16 @@ pub(crate) fn labels(width: u32, height: u32, table: &ChessTable) -> Vec<Label> 
             ink,
             true,
         );
+    }
+    if let Some(popup) = popup(table) {
+        labels.push(Label {
+            text: popup.gag.name().into(),
+            bounds: crate::brainrot::caption(l.board),
+            size: 24,
+            color: (255, 214, 64),
+            bold: true,
+            center: true,
+        });
     }
     if table.analysis_open && table.setup.is_none() {
         let x = l.board.x + 26.0;
@@ -847,6 +896,12 @@ pub(crate) fn render(
             .is_some_and(|a| a.mv.to == sq || a.rook.is_some_and(|(_, to, _)| to == sq));
         if !moving && let Some(piece) = position.at(sq) {
             draw_piece(&mut pixmap, piece, cx, cy, square);
+            if table.voice == Voice::Brainrot {
+                let target = last.map_or((cx, cy + 1.0), |m| {
+                    square_center(l.board, m.to, table.flipped)
+                });
+                crate::brainrot::googly_eyes(&mut pixmap, (cx, cy), square, target);
+            }
         }
         if legal.iter().any(|m| {
             m.to == sq
@@ -910,6 +965,9 @@ pub(crate) fn render(
                 square,
             );
         }
+    }
+    if let Some(popup) = popup(table) {
+        crate::brainrot::draw(&mut pixmap, l.board, popup.gag, popup.age());
     }
     // Eval bar is White-relative, independent of whose turn produced the score.
     let fraction = table.displayed_eval;

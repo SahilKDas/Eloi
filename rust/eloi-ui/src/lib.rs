@@ -5,8 +5,10 @@ use std::sync::{Arc, RwLock};
 
 const RECONNECT: u8 = 1;
 
+mod brainrot;
 mod chess;
 mod chess_view;
+mod dialogue;
 mod four_player;
 mod operations_view;
 mod render;

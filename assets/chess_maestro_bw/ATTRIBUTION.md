@@ -12,7 +12,8 @@ conversions of the
 
 The Rust four-player renderer tints the white-piece images Red, Blue, Yellow,
 and Green at runtime and generates area-averaged mip levels for smooth resizing.
-The source PNG files remain unchanged.
+The two-player window's brainrot mode draws cartoon faces, limbs and props over
+the white pieces at runtime. The source PNG files remain unchanged.
 
 Eloi's board, highlights, panels, buttons, labels, and other interface graphics
 are generated in code. Only these twelve piece PNGs are used from the upstream

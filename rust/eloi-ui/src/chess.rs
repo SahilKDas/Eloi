@@ -1,4 +1,5 @@
 //! Restored playable two-player GUI model. No window/HTTP/token ownership.
+use crate::brainrot::Popup;
 use eloi_core::{
     PieceKind, Player, Square8, Variant,
     game::Game,
@@ -92,6 +93,13 @@ pub(crate) struct SearchInfo {
     pub root_fen: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Voice {
+    On,
+    Brainrot,
+    Off,
+}
+
 pub(crate) struct Animation {
     pub mv: Move8,
     pub piece: Piece,
@@ -138,6 +146,10 @@ pub(crate) struct ChessTable {
     pub depth: u8,
     pub finished: Option<String>,
     pub analysis_open: bool,
+    pub voice: Voice,
+    pub popup: Option<Popup>,
+    /// Clock time spent on the current turn.
+    pub thinking: Duration,
     analysis_requested: bool,
     last_tick: Instant,
     generation: u64,
@@ -168,6 +180,9 @@ impl ChessTable {
             depth: 0,
             finished: None,
             analysis_open: false,
+            voice: Voice::On,
+            popup: None,
+            thinking: Duration::ZERO,
             analysis_requested: false,
             last_tick: Instant::now(),
             generation: 0,
@@ -222,6 +237,7 @@ impl ChessTable {
         if self.paused || self.setup.is_some() || self.outcome().is_some() {
             return;
         }
+        self.thinking += elapsed;
         let mover = self.game.position().turn;
         let i = side(mover);
         self.clocks[i] =
@@ -293,6 +309,12 @@ impl ChessTable {
             changed = true;
         }
         if self.animation.is_some() {
+            changed = true;
+        }
+        if let Some(popup) = &self.popup {
+            if popup.age() >= Popup::SECONDS {
+                self.popup = None;
+            }
             changed = true;
         }
         if active
@@ -486,6 +508,7 @@ impl ChessTable {
             return false;
         }
         self.clock_history.push(clocks);
+        self.thinking = Duration::ZERO;
         self.clocks[side(mover)] =
             self.clocks[side(mover)].saturating_add(u64::from(self.settings.increment) * 1000);
         self.animation = piece.map(|piece| Animation {
@@ -602,6 +625,7 @@ impl ChessTable {
         self.clock_history.clear();
         self.info = SearchInfo::default();
         self.displayed_eval = 0.5;
+        self.thinking = Duration::ZERO;
         self.finished = None;
         self.animation = None;
         self.promotion.clear();
@@ -632,6 +656,7 @@ impl ChessTable {
                     self.clocks = self.clock_history.pop().unwrap_or(self.clocks);
                 }
                 self.finished = None;
+                self.thinking = Duration::ZERO;
                 self.animation = None;
                 self.selected = None;
                 self.promotion.clear();
@@ -711,6 +736,13 @@ impl ChessTable {
             8 => {
                 self.cancel();
                 self.depth = self.depth.saturating_add(1).min(40);
+            }
+            9 => {
+                self.voice = match self.voice {
+                    Voice::On => Voice::Brainrot,
+                    Voice::Brainrot => Voice::Off,
+                    Voice::Off => Voice::On,
+                }
             }
             20..=24 => {
                 if self.settings.variant == Variant::Crazyhouse {
